@@ -1,0 +1,21 @@
+# Môi trường
+venv/
+node_modules/
+__pycache__/
+.ipynb_checkpoints/
+
+# Dữ liệu nặng (tải từ Kaggle, không đưa lên GitHub)
+asl_alphabet_train/
+data_matrix/
+
+# Model ở thư mục gốc (chỉ giữ model trong backend/)
+/saved_models/
+
+# File tạm khi train
+*.weights.h5
+checkpoint_*
+*.npy
+
+# Khác
+.env
+.DS_Store

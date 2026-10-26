@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nhận diện ASL Alphabet</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    video, canvas { width: 100%; border-radius: 8px; background: #000; }
+    button, select { padding: .6rem 1rem; margin: .5rem .5rem .5rem 0; font-size: 1rem; }
+    #result { font-size: 2rem; margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Nhận diện Ngôn ngữ Ký hiệu (ASL)</h1>
+
+  <label>Chọn model:
+    <select id="model"></select>
+  </label>
+
+  <video id="video" autoplay playsinline></video>
+  <canvas id="canvas" hidden></canvas>
+  <button id="capture">Chụp &amp; dự đoán</button>
+  <input type="file" id="file" accept="image/*">
+
+  <div id="result"></div>
+
+  <script>
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const result = document.getElementById("result");
+    const select = document.getElementById("model");
+
+    fetch("/api/models").then(r => r.json()).then(list => {
+      list.forEach((m, i) => select.add(new Option(m, m, false, i === list.length - 1)));
+    });
+
+    navigator.mediaDevices.getUserMedia({ video: true })
+      .then(s => video.srcObject = s)
+      .catch(() => result.textContent = "Không mở được camera");
+
+    async function send(blob) {
+      const fd = new FormData();
+      fd.append("image", blob, "frame.jpg");
+      fd.append("model", select.value);
+      const res = await fetch("/api/predict", { method: "POST", body: fd });
+      const data = await res.json();
+      result.textContent = data.error ??
+        `${data.prediction} (${(data.confidence * 100).toFixed(1)}%)`;
+    }
+
+    document.getElementById("capture").onclick = () => {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      canvas.toBlob(send, "image/jpeg");
+    };
+    document.getElementById("file").onchange = e => send(e.target.files[0]);
+  </script>
+</body>
+</html>

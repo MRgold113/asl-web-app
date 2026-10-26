@@ -1,0 +1,7 @@
+tensorflow>=2.15
+numpy
+pillow
+flask
+scikit-learn
+matplotlib
+seaborn
