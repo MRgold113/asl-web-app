@@ -5,10 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nhận diện ASL Alphabet</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
-    video, canvas { width: 100%; border-radius: 8px; background: #000; }
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    .wrap { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
+    video { width: 100%; display: block; }
+    #guide { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+             border: 3px dashed #22c55e; box-sizing: border-box; pointer-events: none;
+             box-shadow: 0 0 0 9999px rgba(0,0,0,.45); }
+    #preview, #file-preview { width: 140px; height: 140px; object-fit: contain; border-radius: 8px; background: #000; margin-top: .5rem; display: none; }
     button, select { padding: .6rem 1rem; margin: .5rem .5rem .5rem 0; font-size: 1rem; }
-    #result { font-size: 2rem; margin-top: 1rem; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    #top { font-size: 2.2rem; margin: 1rem 0 .5rem; min-height: 2.8rem; }
+    #top.error { font-size: 1rem; color: #dc2626; }
+    #mode { color: #555; font-size: .9rem; margin: 0 0 .5rem; }
+    #list { display: grid; grid-template-columns: 1fr; gap: .25rem; max-width: 420px; }
+    .row { display: grid; grid-template-columns: 4.5rem 1fr 3.8rem; align-items: center; gap: .5rem; font-size: .9rem; }
+    .bar { background: #e5e7eb; border-radius: 4px; height: 10px; overflow: hidden; }
+    .bar > div { background: #2563eb; height: 100%; }
+    .row.best .bar > div { background: #16a34a; }
+    .row.best { font-weight: 700; }
+    .pct { text-align: right; font-variant-numeric: tabular-nums; }
+    .imgs { display: flex; gap: 20px; flex-wrap: wrap; }
+    .imgs img { background: #000; border-radius: 8px; }
   </style>
 </head>
 <body>
@@ -17,45 +34,326 @@
   <label>Chọn model:
     <select id="model"></select>
   </label>
+  <button id="reload">Làm mới</button>
 
-  <video id="video" autoplay playsinline></video>
-  <canvas id="canvas" hidden></canvas>
+  <div class="wrap">
+    <video id="video" autoplay playsinline muted></video>
+    <div id="guide"></div>
+  </div>
+  <p style="margin:.4rem 0;color:#555;font-size:.9rem">
+    Đặt bàn tay vừa khít trong khung xanh, nền đơn giản, đủ sáng.
+  </p>
+
   <button id="capture">Chụp &amp; dự đoán</button>
   <input type="file" id="file" accept="image/*">
+  <br>
+  <canvas id="preview"></canvas>
+  <img id="file-preview" alt="Ảnh bạn chọn">
 
-  <div id="result"></div>
+  <div id="top"></div>
+  <p id="mode"></p>
+  <div id="list"></div>
+  <p id="hand-status"></p>
+
+  <div class="imgs">
+    <div id="hand-crop-box" hidden>
+      <p>Vùng bàn tay</p>
+      <img id="hand-crop" width="160" alt="Vùng bàn tay đã cắt">
+    </div>
+    <div id="hand-skeleton-box" hidden>
+      <p>Khung xương bàn tay</p>
+      <img id="hand-skeleton" width="240" alt="Khung xương bàn tay">
+    </div>
+    <div id="sign-box" hidden>
+      <p>Ký hiệu chuẩn</p>
+      <img id="sign" width="160" alt="Ký hiệu chuẩn">
+    </div>
+  </div>
+
+  <section style="margin-top: 30px;">
+  <h2>Chuyển ma trận thành ảnh</h2>
+
+  <p>
+    Chọn file .npy hoặc .json chứa ma trận ảnh xám (H, W)
+    hoặc ảnh màu RGB (H, W, 3). Pixel từ 0–255.
+  </p>
+
+  <input
+    type="file"
+    id="matrix-file"
+    accept=".npy,.json"
+    aria-label="Chọn file ma trận"
+  >
+
+  <button type="button" id="matrix-convert">
+    Chuyển thành ảnh
+  </button>
+
+  <p id="matrix-message" role="status"></p>
+
+  <div id="matrix-result" hidden>
+    <p id="matrix-info"></p>
+
+    <img
+      id="matrix-image"
+      alt="Ảnh dựng từ ma trận"
+      style="display:block; max-width:100%; max-height:400px;"
+    >
+
+    <a id="matrix-download" download="matrix.png">
+      Tải ảnh PNG
+    </a>
+  </div>
+</section>
 
   <script>
     const video = document.getElementById("video");
-    const canvas = document.getElementById("canvas");
-    const result = document.getElementById("result");
+    const guide = document.getElementById("guide");
+    const preview = document.getElementById("preview");
+    const filePreview = document.getElementById("file-preview");
+    const topResult = document.getElementById("top");
+    const modeText = document.getElementById("mode");
+    const list = document.getElementById("list");
     const select = document.getElementById("model");
+    const captureBtn = document.getElementById("capture");
+    const fileInput = document.getElementById("file");
+    const signBox = document.getElementById("sign-box");
+    const signImg = document.getElementById("sign");
 
-    fetch("/api/models").then(r => r.json()).then(list => {
-      list.forEach((m, i) => select.add(new Option(m, m, false, i === list.length - 1)));
-    });
+    const CROP_RATIO = 0.7;   // khung vuông = 70% cạnh ngắn của video
+    const OUT_SIZE = 400;       // kích thước ảnh gửi đi (vuông)
 
-    navigator.mediaDevices.getUserMedia({ video: true })
-      .then(s => video.srcObject = s)
-      .catch(() => result.textContent = "Không mở được camera");
+    const matrixFile = document.getElementById("matrix-file");
+    const matrixButton = document.getElementById("matrix-convert");
+    const matrixMessage = document.getElementById("matrix-message");
+    const matrixResult = document.getElementById("matrix-result");
+    const matrixImage = document.getElementById("matrix-image");
+    const matrixInfo = document.getElementById("matrix-info");
+    const matrixDownload = document.getElementById("matrix-download");
 
-    async function send(blob) {
-      const fd = new FormData();
-      fd.append("image", blob, "frame.jpg");
-      fd.append("model", select.value);
-      const res = await fetch("/api/predict", { method: "POST", body: fd });
-      const data = await res.json();
-      result.textContent = data.error ??
-        `${data.prediction} (${(data.confidence * 100).toFixed(1)}%)`;
+    function clearMatrixResult() {
+      matrixResult.hidden = true;
+      matrixImage.removeAttribute("src");
+      matrixDownload.removeAttribute("href");
+      matrixInfo.textContent = "";
+      matrixMessage.textContent = "";
     }
 
-    document.getElementById("capture").onclick = () => {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext("2d").drawImage(video, 0, 0);
-      canvas.toBlob(send, "image/jpeg");
+    matrixFile.onchange = clearMatrixResult;
+
+    matrixButton.onclick = async () => {
+      clearMatrixResult();
+
+      const file = matrixFile.files[0];
+
+      if (!file) {
+        matrixMessage.textContent = "Bạn chưa chọn file ma trận.";
+        return;
+      }
+
+      if (!/\.(npy|json)$/i.test(file.name)) {
+        matrixMessage.textContent = "Chỉ nhận file .npy hoặc .json.";
+        return;
+      }
+
+      if (file.size > 5 * 1024 * 1024) {
+        matrixMessage.textContent = "File tối đa 5 MB.";
+        return;
+      }
+
+      matrixButton.disabled = true;
+      matrixFile.disabled = true;
+      matrixMessage.textContent = "Đang chuyển đổi...";
+
+      try {
+        const form = new FormData();
+        form.append("matrix", file);
+
+        const response = await fetch("/api/matrix-to-image", {
+          method: "POST",
+          body: form
+        });
+
+        const contentType = response.headers.get("content-type") || "";
+
+        if (!contentType.includes("application/json")) {
+          throw new Error(
+            "API chưa trả về JSON. Kiểm tra API trong server.js và khởi động lại Node.js."
+          );
+        }
+
+        const data = await response.json();
+
+        if (!response.ok || data.error) {
+          throw new Error(data.error || "Không chuyển đổi được.");
+        }
+
+        matrixImage.src = data.image;
+        await matrixImage.decode();
+
+        const type = data.mode === "GRAY" ? "Ảnh xám" : "Ảnh màu RGB";
+
+        matrixInfo.textContent =
+          `${type} — ${data.width} × ${data.height} pixel`;
+
+        matrixDownload.href = data.image;
+        matrixDownload.download = "matrix.png";
+        matrixResult.hidden = false;
+        matrixMessage.textContent = "Chuyển đổi thành công!";
+      } catch (error) {
+        clearMatrixResult();
+        matrixMessage.textContent = error.message;
+      } finally {
+        matrixButton.disabled = false;
+        matrixFile.disabled = false;
+      }
     };
-    document.getElementById("file").onchange = e => send(e.target.files[0]);
+
+    function clearHand() {
+      document.getElementById("hand-status").textContent = "";
+      document.getElementById("hand-crop-box").hidden = true;
+      document.getElementById("hand-skeleton-box").hidden = true;
+      document.getElementById("hand-crop").removeAttribute("src");
+      document.getElementById("hand-skeleton").removeAttribute("src");
+      signBox.hidden = true;
+      signImg.removeAttribute("src");
+      modeText.textContent = "";
+    }
+
+    function renderHand(hand) {
+      clearHand();
+      if (!hand) return;
+
+      document.getElementById("hand-status").textContent = hand.message;
+
+      if (hand.detected) {
+        document.getElementById("hand-crop").src = hand.crop;
+        document.getElementById("hand-skeleton").src = hand.skeleton;
+        document.getElementById("hand-crop-box").hidden = false;
+        document.getElementById("hand-skeleton-box").hidden = false;
+      }
+    }
+
+    // Ảnh ký hiệu chuẩn: public/signs/<nhãn>.png, thiếu ảnh thì tự ẩn
+    function renderSign(label) {
+      signImg.onload = () => { signBox.hidden = false; };
+      signImg.onerror = () => { signBox.hidden = true; };
+      signImg.src = "/signs/" + encodeURIComponent(label) + ".png";
+    }
+
+    function showError(msg) {
+      clearHand();
+      list.innerHTML = "";
+      topResult.className = "error";
+      topResult.textContent = msg;
+    }
+
+    function setBusy(busy) {
+      captureBtn.disabled = busy;
+      fileInput.disabled = busy;
+      if (busy) { topResult.className = ""; topResult.textContent = "Đang dự đoán..."; }
+    }
+
+    async function loadModels() {
+      const current = select.value;
+      try {
+        const res = await fetch("/api/models");
+        const models = await res.json();
+        if (!res.ok || !Array.isArray(models)) {
+          throw new Error(models.error || "Không tải được danh sách model");
+        }
+        select.innerHTML = "";
+        models.forEach(m => select.add(new Option(m, m)));
+        // Danh sách do server trả về, model mặc định đứng đầu
+        select.value = models.includes(current) ? current : (models[0] || "");
+      } catch (err) {
+        console.error("Lỗi tải model:", err);
+        showError(err.message);
+      }
+    }
+    loadModels();
+    document.getElementById("reload").onclick = loadModels;
+
+    navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } })
+      .then(s => video.srcObject = s)
+      .catch(() => showError("Không mở được camera"));
+
+    // Vẽ khung hướng dẫn đúng bằng vùng sẽ được cắt
+    video.addEventListener("loadedmetadata", () => {
+      const side = Math.min(video.videoWidth, video.videoHeight) * CROP_RATIO;
+      guide.style.width = (side / video.videoWidth * 100) + "%";
+      guide.style.height = (side / video.videoHeight * 100) + "%";
+    });
+
+    function render(data) {
+      list.innerHTML = "";
+      if (data.error) { showError(data.error); return; }
+      renderHand(data.hand);
+      renderSign(data.prediction);
+      modeText.textContent = data.input_mode === "crop"
+        ? "Model nhận ảnh đã cắt tay và lọc nền"
+        : "Model nhận ảnh gốc";
+      topResult.className = "";
+      topResult.textContent = `${data.prediction} (${(data.confidence * 100).toFixed(1)}%)`;
+      data.top3.forEach((item, i) => {
+        const pct = item.confidence * 100;
+        const row = document.createElement("div");
+        row.className = "row" + (i === 0 ? " best" : "");
+        row.innerHTML =
+          `<span>${item.label}</span>` +
+          `<div class="bar"><div style="width:${pct}%"></div></div>` +
+          `<span class="pct">${pct.toFixed(1)}%</span>`;
+        list.appendChild(row);
+      });
+    }
+
+    async function send(blob) {
+      if (!blob) return showError("Không có ảnh để dự đoán");
+      if (!select.value) return showError("Chưa có model nào được chọn");
+      clearHand();
+      list.innerHTML = "";
+      setBusy(true);
+      try {
+        const fd = new FormData();
+        fd.append("image", blob, "frame.jpg");
+        fd.append("model", select.value);
+        const res = await fetch("/api/predict", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok && !data.error) data.error = `Lỗi server (${res.status})`;
+        render(data);
+      } catch (err) {
+        console.error(err);
+        showError("Không kết nối được server");
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    captureBtn.onclick = () => {
+      if (!video.videoWidth) return showError("Camera chưa sẵn sàng");
+      const side = Math.min(video.videoWidth, video.videoHeight) * CROP_RATIO;
+      const sx = (video.videoWidth - side) / 2;
+      const sy = (video.videoHeight - side) / 2;
+
+      filePreview.style.display = "none";
+      preview.width = OUT_SIZE;
+      preview.height = OUT_SIZE;
+      preview.style.display = "block";
+      preview.getContext("2d").drawImage(video, sx, sy, side, side, 0, 0, OUT_SIZE, OUT_SIZE);
+      preview.toBlob(send, "image/jpeg", 0.95);
+    };
+
+    fileInput.onchange = async e => {
+      const f = e.target.files[0];
+      if (!f) return;
+      // Xem trước ảnh tải lên
+      preview.style.display = "none";
+      if (filePreview.src) URL.revokeObjectURL(filePreview.src);
+      filePreview.src = URL.createObjectURL(f);
+      filePreview.style.display = "block";
+      await send(f);
+      e.target.value = "";
+    };
   </script>
 </body>
 </html>
