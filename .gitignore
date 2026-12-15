@@ -19,3 +19,4 @@ checkpoint_*
 # Khác
 .env
 .DS_Store
+data_matrix/
